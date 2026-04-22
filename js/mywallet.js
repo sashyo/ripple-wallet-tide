@@ -250,10 +250,35 @@ var DEFAULT = {
   contacts: [],
   contacts_test: []
 }
+// ========= TideCloak auth controller ============================
+
+walletApp.controller('TideAuthCtrl', ['$scope', 'TideCloakService', function ($scope, TideCloakService) {
+  $scope.tide = TideCloakService;
+  TideCloakService.init();
+}]);
+
 // ========= main controller ====================================
 
 
-walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStorage', function($scope, $http, $uibModal, $localStorage) {
+walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStorage', 'TideCloakService', 'TideTransactionGuard', function($scope, $http, $uibModal, $localStorage, TideCloakService, TideTransactionGuard) {
+  $scope.tide = TideCloakService;
+  $scope.tideGuard = TideTransactionGuard;
+  $scope.tideSigningEnabled = false;
+  $scope.secretEncrypted = {};
+
+  // Initialize Tide Transaction Guard (VVK-derived XRP address)
+  TideTransactionGuard.init().then(function (result) {
+    $scope.tideSigningEnabled = true;
+    console.log('[TideXRP] Threshold signing ready. VVK address:', result.address);
+
+    // Always set VVK address as wallet account when Tide is active
+    $scope.setWalletAccount({ address: result.address });
+    $scope.$applyAsync();
+  }).catch(function (err) {
+    console.warn('[TideXRP] Threshold signing not available:', err);
+    // App still works with manual secrets (non-Tide mode)
+  });
+
   $scope.$storage = $localStorage.$default(DEFAULT);
 
   var remote = new Remote({
@@ -309,6 +334,7 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
                   {title: 'History', templete:'templetes/tab-history.html', select: function () {$scope.historyPageLoad();} },
                   {title: 'Settings', templete:'templetes/tab-settings.html', select: function () {} },
                   {title: 'Tools', templete:'templetes/tab-tools.html', select: function () {} },
+                  {title: 'Tide Admin', templete:'templetes/tab-tide-admin.html', select: function () { $scope.tideAdminLoad(); } },
                 ]
   $scope.tabActive = {Info: true};
 
@@ -567,6 +593,31 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
   $scope.txSign = function () {
     $scope.txError = '';
 
+    // Check if this account uses Tide threshold signing (VVK-derived address)
+    var account = $scope.txOptions.isMultiSign ? $scope.txOptions.signAs : $scope.txJson.Account;
+    var useTideSigning = $scope.tideSigningEnabled && TideTransactionGuard.ready
+      && account === TideTransactionGuard.vvkAddress;
+
+    if (useTideSigning) {
+      // Tide threshold signing — no local secret needed (I-01: never-whole-key)
+      $scope.txBlob = '';
+      $scope.txError = 'Signing via Tide ORK network...';
+
+      // Build a transaction object so complete() can fill Fee/Sequence from remote
+      var tideTx = remote.transaction();
+      tideTx.tx_json = $scope.txJson;
+      TideTransactionGuard.signTransaction(tideTx).then(function (blob) {
+        $scope.txBlob = blob;
+        $scope.txError = '';
+        $scope.$applyAsync();
+      }).catch(function (err) {
+        $scope.txError = 'Tide signing failed: ' + (err.message || err);
+        $scope.$applyAsync();
+      });
+      return;
+    }
+
+    // Fallback: local signing with raw secret (legacy mode)
     var tx = remote.transaction();
     tx.on('error', function (e) {
       if (e && e.result) $scope.txError = e.result;
@@ -575,11 +626,11 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
     tx.tx_json = $scope.txJson;
 
     $scope.setSecret({
-      account: $scope.txOptions.isMultiSign ? $scope.txOptions.signAs : $scope.txJson.Account,
+      account: account,
       secret: $scope.txOptions.secret
     })
 
-    // Removing existing signature    
+    // Removing existing signature
     delete tx.tx_json.SigningPubKey;
     delete tx.tx_json.TxnSignature;
 
@@ -596,7 +647,7 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
       delete tx.tx_json.Signers;
     }
 
-    if (! tx.complete())  return; 
+    if (! tx.complete())  return;
 
     if (! tx._multiSign) tx.sign();
     else tx.multiSignFor(signAs);
@@ -1314,7 +1365,8 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
 
   $scope.isFederation = function (address) {
     // checking for email type address (e.g.xyz@domain.com)
-    return address.search(/@([\w-]+\.)+[\w-]{2,}$/) > 0;  
+    if (!address) return false;
+    return address.search(/@([\w-]+\.)+[\w-]{2,}$/) > 0;
   }
 
   // =========== Path Finding ===============================
@@ -1564,19 +1616,24 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
     if (typeof callback != 'function') callback = function (){};
 
     var transaction = options.transaction;
-    var tx_log = options.log; 
-    
+    var tx_log = options.log;
+
     tx_log.status = '';
     tx_log.result = '';
     tx_log.summary = '';
     tx_log.tx_hash = '';
 
-    transaction.on('submitted', function (msg) {    
+    // Check if this transaction's account uses Tide threshold signing
+    var txAccount = transaction.tx_json.Account;
+    var useTideSigning = $scope.tideSigningEnabled && TideTransactionGuard.ready
+      && txAccount === TideTransactionGuard.vvkAddress;
+
+    transaction.on('submitted', function (msg) {
       tx_log.status = 'PRELIMINARY';
       tx_log.result = msg.engine_result + ': ' + msg.engine_result_message;
-      $scope.$apply();          
+      $scope.$apply();
     })
-    
+
     transaction.on('presubmit', function (msg) {
       if (!transaction.attempts) tx_log.status  = 'submitting...';
       else tx_log.status  = 'resubmitting...';
@@ -1588,6 +1645,49 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
       transaction.addMemo({memoType: 'client', memoData: CLIENT_VERSION});
     }
 
+    if (useTideSigning) {
+      // Tide threshold signing path — sign via ORK network, then submit blob
+      tx_log.status = 'TIDE SIGNING...';
+      $scope.$applyAsync();
+
+      TideTransactionGuard.signTransaction(transaction).then(function (blob) {
+        console.log('[TideXRP] Signed blob:', blob ? blob.substring(0, 60) + '... (' + blob.length + ' chars)' : 'NULL');
+        tx_log.status = 'SUBMITTING (Tide-signed)...';
+        $scope.$applyAsync();
+
+        // Submit via ripplelib's requestSubmit (same pattern as txSubmit)
+        console.log('[TideXRP] Submitting blob via ripplelib...');
+
+        var submitRequest = remote.requestSubmit();
+        submitRequest.tx_blob(blob);
+        submitRequest.once('success', function (res) {
+          console.log('[TideXRP] Submit success:', res);
+          tx_log.status = 'FINAL';
+          tx_log.result = res.engine_result + ': ' + res.engine_result_message;
+          tx_log.status_code = res.engine_result;
+          tx_log.tx_hash = res.tx_json ? res.tx_json.hash : '';
+          $scope.$applyAsync();
+          callback(null, res);
+        });
+        submitRequest.once('error', function (err) {
+          console.log('[TideXRP] Submit error:', err);
+          tx_log.status = 'FINAL';
+          tx_log.result = (err.error || err.engine_result || 'error') + ': ' + (err.error_message || err.engine_result_message || '');
+          tx_log.status_code = err.error || err.engine_result;
+          $scope.$applyAsync();
+          callback(err);
+        });
+        submitRequest.broadcast().request();
+      }).catch(function (err) {
+        tx_log.status = 'TIDE SIGNING FAILED';
+        tx_log.result = err.message || err;
+        $scope.$applyAsync();
+        callback({ error: 'tide_signing_failed', error_message: tx_log.result });
+      });
+      return;
+    }
+
+    // Legacy path: local signing
     transaction.submit(function(err, res){
       tx_log.status = 'FINAL';
       tx_log.status_code = err ? err.result : res.engine_result;
@@ -3112,6 +3212,253 @@ walletApp.controller('walletCtrl', ['$scope', '$http', '$uibModal', '$localStora
     });
     $scope.contacts.splice(index, 1);
   }
+  // =========== Tide Admin — Policy Management =======================
+
+  $scope.tideAdmin = {
+    status: '',
+    policyCreated: false,
+    policySignedData: null,
+    contractSource: '',
+    log: []
+  };
+
+  $scope.tideAdminLoad = function () {
+    // Check if policy data exists in localStorage
+    if ($localStorage.tidePolicyData) {
+      $scope.tideAdmin.policyCreated = true;
+      $scope.tideAdmin.policySignedData = $localStorage.tidePolicyData;
+      $scope.tideAdmin.status = 'Policy loaded from storage.';
+    }
+
+    // Load contract source for display
+    $scope.tideAdmin.contractSource = TideTransactionGuard.getContractSource ? TideTransactionGuard.getContractSource() : '(contract embedded in guard)';
+  };
+
+  $scope.tideAdminLog = function (msg) {
+    $scope.tideAdmin.log.push('[' + new Date().toLocaleTimeString() + '] ' + msg);
+    $scope.$applyAsync();
+  };
+
+  $scope.tideCreatePolicy = function () {
+    var iam = TideSDK.IAMService;
+    var tc = iam._tc;
+
+    if (!tc) {
+      $scope.tideAdmin.status = 'Error: TideCloak not initialized. Login first.';
+      return;
+    }
+
+    var Models = TideSDK.Models;
+    var Tools = TideSDK.Tools;
+    var BaseTideRequest = Models.BaseTideRequest;
+    var Policy = Models.Policy;
+
+    $scope.tideAdmin.status = 'Creating signing policy...';
+    $scope.tideAdminLog('Starting policy creation for tx:ripple signing role');
+
+    if (!tc.doken) {
+      $scope.tideAdmin.status = 'Error: No doken available. Login required.';
+      $scope.tideAdminLog('ERROR: tc.doken is null');
+      return;
+    }
+
+    var Models = TideSDK.Models;
+    var Tools = TideSDK.Tools;
+    var BaseTideRequest = Models.BaseTideRequest;
+    var Policy = Models.Policy;
+    var TideMemory = Tools.TideMemory;
+
+    try {
+      // Step 1: Compute contract ID (SHA-512 hash of contract source)
+      var contractSource = TideTransactionGuard.getContractSource();
+      var contractBytes = new TextEncoder().encode(contractSource);
+
+      $scope.tideAdminLog('Fetching admin policy + computing contract ID...');
+
+      // Fetch admin policy (saved locally to avoid CORS; re-fetch with init script)
+      var adminPolicyPromise = new Promise(function (resolve, reject) {
+        var xhr2 = new XMLHttpRequest();
+        xhr2.open('GET', 'admin-policy.b64', true);
+        xhr2.onload = function () {
+          if (xhr2.status === 200 && xhr2.responseText) {
+            // Decode base64 to Uint8Array
+            var raw = atob(xhr2.responseText);
+            var bytes = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            resolve(bytes);
+          } else {
+            reject('Failed to fetch admin policy: ' + xhr2.status);
+          }
+        };
+        xhr2.onerror = function () { reject('Network error fetching admin policy'); };
+        xhr2.send();
+      });
+
+      Promise.all([
+        crypto.subtle.digest('SHA-512', contractBytes),
+        adminPolicyPromise
+      ]).then(function (results) {
+        var hashBuffer = results[0];
+        var adminPolicyBytes = results[1];
+        $scope.tideAdminLog('Admin policy fetched: ' + adminPolicyBytes.length + ' bytes');
+        var hashArray = new Uint8Array(hashBuffer);
+        var contractId = '';
+        for (var i = 0; i < hashArray.length; i++) {
+          contractId += ('0' + hashArray[i].toString(16)).slice(-2);
+        }
+        contractId = contractId.toUpperCase();
+
+        $scope.tideAdminLog('Contract ID: ' + contractId.substring(0, 40) + '...');
+
+        var tcConfig = TideTransactionGuard.getConfig();
+        var keyId = tcConfig ? tcConfig.vendorId : '';
+
+        // Step 2: Build Policy object
+        var policy = new Policy({
+          version: '3',
+          contractId: contractId,
+          modelId: 'BasicCustom<RippleTx>:BasicCustom<1>',
+          keyId: keyId,
+          approvalType: 1, // IMPLICIT
+          executionType: 1, // PUBLIC
+          params: [
+            ['Role', 'tx:ripple'],
+            ['Resource', keyId],
+            ['threshold', '1'],
+            ['approval_type', 'implicit'],
+            ['execution_type', 'public']
+          ]
+        });
+
+        var policyBytes = policy.toBytes();
+        $scope.tideAdminLog('Policy built: ' + policyBytes.length + ' bytes');
+
+        // Step 3: Build contract transport
+        // Structure: [contractType("forseti"), [emptyBytes, [sourceCode, entryType("Contract")]]]
+        var sourceCodeBytes = new TextEncoder().encode(contractSource);
+        var entryTypeBytes = new TextEncoder().encode('Contract');
+        var forsetiTypeBytes = new TextEncoder().encode('forseti');
+
+        var innerPayload = TideMemory.CreateFromArray([sourceCodeBytes, entryTypeBytes]);
+        var forsetiData = TideMemory.CreateFromArray([new Uint8Array(0), innerPayload]);
+        var contractTransport = TideMemory.CreateFromArray([forsetiTypeBytes, forsetiData]);
+
+        // Step 4: Build PolicySignRequest draft: [policyBytes, contractTransport]
+        var draft = TideMemory.CreateFromArray([policyBytes, contractTransport]);
+
+        // Step 5: Build BaseTideRequest with model "Policy:1"
+        var request = new BaseTideRequest(
+          'Policy',   // name — matches PolicySignRequestBuilder._name
+          '1',        // version — matches PolicySignRequestBuilder._version
+          'Policy:1', // authFlow
+          draft       // draft contains policy + contract
+        );
+
+        // Set authorizer (doken)
+        var dokenBytes = typeof tc.doken === 'string'
+          ? new TextEncoder().encode(tc.doken)
+          : tc.doken;
+        request.addAuthorizer(dokenBytes);
+
+        // Attach the admin policy (authorizes this admin to create new policies)
+        request.policy = new TideMemory(adminPolicyBytes.length);
+        request.policy.set(adminPolicyBytes);
+        $scope.tideAdminLog('Admin policy attached to request');
+
+        var encodedRequest = request.encode();
+        $scope.tideAdminLog('PolicySignRequest encoded: ' + encodedRequest.length + ' bytes');
+
+        // Step 6: Send to ORK network
+        $scope.tideAdminLog('Sending to ORK network...');
+        $scope.tideAdmin.status = 'Sending policy to ORK network...';
+        $scope.$applyAsync();
+
+        tc.createTideRequest(encodedRequest).then(function (signRequest) {
+          $scope.tideAdminLog('Request created. Requesting admin approval (enclave popup)...');
+          $scope.tideAdmin.status = 'Waiting for admin approval in enclave popup...';
+          $scope.$applyAsync();
+
+          // Step 7: Request operator approval (shows enclave popup)
+          return tc.requestTideOperatorApproval([{
+            id: 'ripple-tx-policy',
+            request: signRequest
+          }]);
+        }).then(function (approvalResult) {
+          $scope.tideAdminLog('Approval result: ' + JSON.stringify(approvalResult && approvalResult[0] && approvalResult[0].status));
+
+          if (!approvalResult || !approvalResult[0] || approvalResult[0].status !== 'approved') {
+            $scope.tideAdmin.status = 'Policy approval denied or pending.';
+            $scope.tideAdminLog('Policy was not approved');
+            $scope.$applyAsync();
+            return;
+          }
+
+          $scope.tideAdminLog('Policy approved! Executing (committing to ORK network)...');
+          $scope.tideAdmin.status = 'Policy approved. Committing...';
+          $scope.$applyAsync();
+
+          // Step 8: Execute (commit the signed policy)
+          return tc.executeSignRequest(approvalResult[0].request);
+        }).then(function (result) {
+          if (!result) return;
+
+          $scope.tideAdminLog('Policy committed! Result type: ' + (result instanceof Uint8Array ? 'Uint8Array(' + result.length + ')' : typeof result));
+          console.log('[TideAdmin] executeSignRequest result:', result);
+
+          // Attach VVK signature to the Policy object, then store policy.toBytes()
+          // result is the VVK signature(s) from the ORK threshold signing
+          var sigBytes;
+          if (Array.isArray(result) && result.length > 0) {
+            sigBytes = result[0] instanceof Uint8Array ? result[0] : new Uint8Array(result[0]);
+          } else if (result instanceof Uint8Array) {
+            sigBytes = result;
+          }
+
+          if (sigBytes && policy) {
+            var TideMemory = TideSDK.Tools.TideMemory;
+            policy.signature = new TideMemory(sigBytes.length);
+            policy.signature.set(sigBytes);
+            var signedPolicyBytes = policy.toBytes();
+            $scope.tideAdminLog('Signed policy: ' + signedPolicyBytes.length + ' bytes (with VVK signature)');
+            var signedPolicyData = Array.from(signedPolicyBytes);
+          } else {
+            $scope.tideAdminLog('Warning: could not attach signature. Storing raw result.');
+            var signedPolicyData = result instanceof Uint8Array ? Array.from(result) : result;
+          }
+
+          $localStorage.tidePolicyData = signedPolicyData;
+          $scope.tideAdmin.policyCreated = true;
+          $scope.tideAdmin.policySignedData = signedPolicyData;
+          $scope.tideAdmin.status = 'Policy created, signed, and committed!';
+          $scope.tideAdminLog('Done. Threshold XRP signing is now available.');
+          $scope.$applyAsync();
+        }).catch(function (err) {
+          console.error('[TideAdmin] Policy flow failed:', err);
+          $scope.tideAdmin.status = 'Error: ' + (err.message || err);
+          $scope.tideAdminLog('ERROR: ' + (err.message || err));
+          $scope.$applyAsync();
+        });
+      }).catch(function (err) {
+        var msg = err && err.message ? err.message : String(err);
+        $scope.tideAdmin.status = 'Error: ' + msg;
+        $scope.tideAdminLog('ERROR: ' + msg);
+        $scope.$applyAsync();
+      });
+    } catch (err) {
+      console.error('[TideAdmin] Policy build failed:', err);
+      $scope.tideAdmin.status = 'Error: ' + (err.message || err);
+      $scope.tideAdminLog('BUILD ERROR: ' + (err.message || err));
+    }
+  };
+
+  $scope.tideClearPolicy = function () {
+    delete $localStorage.tidePolicyData;
+    $scope.tideAdmin.policyCreated = false;
+    $scope.tideAdmin.policySignedData = null;
+    $scope.tideAdmin.status = 'Policy cleared.';
+    $scope.tideAdminLog('Policy data removed from storage');
+  };
+
 }]);  // main controller;
 
 

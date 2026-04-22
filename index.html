@@ -3,8 +3,9 @@
 
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="frame-src 'self' *;">
   <script src="lib/ripple-1.2.5-min.js"></script>
-  <script src="lib/angular-1.4.4.min.js"></script> 
+  <script src="lib/angular-1.4.4.min.js"></script>
   <script src="lib/ngStorage.min.js"></script>
   <script src="lib/bootstrap/js/ui-bootstrap-tpls-0.14.3.min.js"></script>
   <script src="lib/highcharts/lib/adapters/standalone-framework.js"></script>
@@ -15,16 +16,50 @@
   <script src="lib/qrcode.js"></script>
   <script src="lib/angular-qrcode.js"></script>
 
+  <!-- Tide SDK (threshold auth, E2EE, Forseti policy signing) -->
+  <script src="lib/tidecloak-bundle.js"></script>
+
   <script src="js/jsonrewriter.js"></script>
   <script src="js/mywallet.js"></script>
+  <script src="js/tidecloak-service.js"></script>
+  <script src="js/tide-transaction-guard.js"></script>
 
-  <link href="lib/bootstrap/css/bootstrap.min.css" rel="stylesheet">  
+  <link href="lib/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="lib/json-formatter/json-formatter.min.css" rel="stylesheet">
 </head>
 
 <body>
-  <div ng-controller="walletCtrl" class="container">    
-    <table class="table table-bordered table-condensed" style="text-align: center"> 
+  <!-- TideCloak initializing -->
+  <div ng-controller="TideAuthCtrl" class="container" ng-show="!tide.initialized" style="text-align:center; padding-top:80px;">
+    <h3>Initializing TideCloak...</h3>
+    <p>Connecting to Tide Fabric for threshold authentication.</p>
+  </div>
+
+  <!-- TideCloak login screen (not authenticated) -->
+  <div ng-controller="TideAuthCtrl" class="container" ng-show="tide.initialized && !tide.authenticated">
+    <div style="text-align:center; padding-top:60px;">
+      <h2>Ripple Wallet</h2>
+      <p>Protected by <b>TideCloak</b> threshold authentication.</p>
+      <p>XRP transactions signed via Tide ORK threshold &mdash; no private key exists anywhere (never-whole-key).</p>
+      <hr>
+      <button class="btn btn-primary btn-lg" ng-click="tide.login()">
+        Login with TideCloak
+      </button>
+      <p style="margin-top:15px; color:#888;">Passwords verified via threshold PRISM &mdash; no password hash stored on any server.</p>
+    </div>
+  </div>
+
+  <!-- Wallet UI (authenticated) -->
+  <div ng-controller="walletCtrl" class="container" ng-show="tide.initialized && tide.authenticated">
+
+    <!-- Tide auth bar -->
+    <div class="alert alert-success" style="padding:6px 12px; margin-bottom:10px;">
+      Logged in as <b>{{tide.username}}</b>
+      <button class="btn btn-xs btn-default pull-right" ng-click="tide.logout()">Logout</button>
+      <div class="clearfix"></div>
+    </div>
+
+    <table class="table table-bordered table-condensed" style="text-align: center">
       <tr>
         <td style="text-align: center">
           <div uib-dropdown uib-keyboard-nav>
@@ -33,13 +68,13 @@
                 <li ng-repeat="network in networks"><a href="#" ng-click="switchNetwork(network)">{{network}}</a></li>
             </ul>
             Network: <font color="{{(state == 'online') ? 'green' : 'red'}}">{{state}}</font> [{{network}}]
-          </div> 
+          </div>
         </td>
         <td style="text-align: center;">Server: {{server}} <span style="padding-left:1em;">Fee:{{fee}}</span></td>
         <td style="text-align: center">Last-Closed-Ledger: <font color="blue"> {{ledgerIndex}} </font></td>
       </tr>
     </table>
-    <div ng-show="network == 'TEST'"> 
+    <div ng-show="network == 'TEST'">
       <font color="blue" size="5">[You are on TestNet]... to play around, get funded accounts from: <a href="https://ripple.com/build/ripple-test-net/" target="_blank">ripple-test-net</a>.</font>
       <hr>
     </div>
@@ -48,9 +83,12 @@
     <button class="btn btn-primary" ng-click="prepareSetWalletAccount()"><span class="glyphicon glyphicon-pencil"> Change</button></span>
 
     <br>
-    secret set: <font color="{{secrets[activeAccount] ? 'green' : 'red' }}">{{secrets[activeAccount] ? "&#10004" : "&#10008"}}</font>
-    <button ng-click="prepareSetWalletSecret()"><span class="glyphicon glyphicon-pencil"></span> {{secrets[activeAccount] ? 'Change' : 'Set' }}</button>
-    <button ng-show="secrets[activeAccount]" ng-click="showSecret = !showSecret">{{showSecret ? "Hide" : "Show"}}</button> {{secrets[activeAccount] && showSecret ? secrets[activeAccount] : '' }} 
+    <span ng-show="tideSigningEnabled && activeAccount === tideGuard.vvkAddress" class="label label-success" title="Signed via Tide ORK threshold (no private key)">Tide Threshold Signing</span>
+    <span ng-hide="tideSigningEnabled && activeAccount === tideGuard.vvkAddress">
+      secret set: <font color="{{secrets[activeAccount] ? 'green' : 'red' }}">{{secrets[activeAccount] ? "&#10004" : "&#10008"}}</font>
+      <button ng-click="prepareSetWalletSecret()"><span class="glyphicon glyphicon-pencil"></span> {{secrets[activeAccount] ? 'Change' : 'Set' }}</button>
+      <button ng-show="secrets[activeAccount]" ng-click="showSecret = !showSecret">{{showSecret ? "Hide" : "Show"}}</button> {{secrets[activeAccount] && showSecret ? secrets[activeAccount] : '' }}
+    </span>
     <hr>
 
     <!-- Tabs -->
@@ -60,7 +98,7 @@
       </uib-tab>
     </uib-tabset>
 
-  </div>  
+  </div>
 </body>
 
 </html>

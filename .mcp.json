@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "tide-pack": {
+      "command": "node",
+      "args": ["/home/sasha/tide-agent-pack/mcp-server/dist/index.js"]
+    }
+  }
+}

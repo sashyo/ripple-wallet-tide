@@ -1,0 +1,87 @@
+<div>
+  <h4>Tide Signing Policy Management</h4>
+  <p>Create and manage the Forseti policy that governs threshold XRP transaction signing.</p>
+  <hr>
+
+  <!-- Status -->
+  <div class="alert" ng-class="{'alert-info': !tideAdmin.policyCreated, 'alert-success': tideAdmin.policyCreated}" ng-show="tideAdmin.status">
+    {{tideAdmin.status}}
+  </div>
+
+  <!-- VVK Info -->
+  <table class="table table-condensed">
+    <tr>
+      <td><b>VVK Address</b></td>
+      <td>{{tideGuard.vvkAddress || 'Not initialized'}}</td>
+    </tr>
+    <tr>
+      <td><b>VVK Public Key</b></td>
+      <td style="word-break:break-all; font-family:monospace; font-size:11px;">{{tideGuard.vvkPublicKeyHex || '-'}}</td>
+    </tr>
+    <tr>
+      <td><b>Threshold Signing</b></td>
+      <td>
+        <span ng-show="tideSigningEnabled" class="label label-success">Ready</span>
+        <span ng-hide="tideSigningEnabled" class="label label-default">Not initialized</span>
+      </td>
+    </tr>
+    <tr>
+      <td><b>Signing Policy</b></td>
+      <td>
+        <span ng-show="tideAdmin.policyCreated" class="label label-success">Created</span>
+        <span ng-hide="tideAdmin.policyCreated" class="label label-warning">Not created</span>
+      </td>
+    </tr>
+    <tr>
+      <td><b>Tide Login</b></td>
+      <td>
+        <span ng-show="tide.authenticated" class="label label-success">{{tide.username}}</span>
+        <span ng-hide="tide.authenticated" class="label label-danger">Not logged in</span>
+      </td>
+    </tr>
+  </table>
+
+  <hr>
+
+  <!-- Policy Actions -->
+  <div class="panel panel-default">
+    <div class="panel-heading"><b>Signing Policy</b></div>
+    <div class="panel-body">
+      <p>The signing policy defines a Forseti contract that validates XRP transactions
+         before the ORK network produces a threshold Ed25519 signature.
+         An admin must create and approve the policy via the Tide enclave.</p>
+
+      <div ng-hide="tideAdmin.policyCreated">
+        <p><b>Policy parameters:</b></p>
+        <ul>
+          <li>Model: <code>BasicCustom&lt;RippleTx&gt;:BasicCustom&lt;1&gt;</code></li>
+          <li>Signing Role: <code>tx:ripple</code> (client role)</li>
+          <li>Auth Flow: <code>Policy:1</code></li>
+          <li>Approval: Implicit (doken-based)</li>
+        </ul>
+        <button class="btn btn-primary" ng-click="tideCreatePolicy()" ng-disabled="!tide.authenticated">
+          Create Signing Policy
+        </button>
+        <span ng-hide="tide.authenticated" class="text-muted"> (login required)</span>
+      </div>
+
+      <div ng-show="tideAdmin.policyCreated">
+        <p class="text-success">Policy is active. Threshold signing will use this policy for XRP transactions.</p>
+        <button class="btn btn-danger btn-xs" ng-click="tideClearPolicy()">Clear Policy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="panel panel-default">
+    <div class="panel-heading">
+      <b>Activity Log</b>
+      <button class="btn btn-xs btn-default pull-right" ng-click="tideAdmin.log = []">Clear</button>
+      <div class="clearfix"></div>
+    </div>
+    <div class="panel-body" style="max-height: 300px; overflow-y: auto; font-family: monospace; font-size: 11px; background: #f5f5f5;">
+      <div ng-repeat="entry in tideAdmin.log track by $index">{{entry}}</div>
+      <div ng-hide="tideAdmin.log.length" class="text-muted">No activity yet.</div>
+    </div>
+  </div>
+</div>
